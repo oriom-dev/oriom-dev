@@ -54,3 +54,23 @@ html.popped body{overflow:hidden}
 .pop .ctr li{display:grid;grid-template-columns:minmax(6rem,1fr) 4rem 4rem auto;align-items:center;gap:.6rem;margin:0}
 .pop .ctr i{display:block;height:.45rem;border-radius:2px;background:linear-gradient(90deg,var(--line) var(--v),color-mix(in oklch,var(--line) 18%,transparent) var(--v))}
 .pop .ctr small{color:var(--muted);white-space:nowrap}
+/* Markdown from followed sites (src/build/safe.ts): the marks the site's own pages do not use */
+.pop .md{font-weight:300}
+.pop .md h2{border-bottom:1px solid color-mix(in oklch,var(--line) 45%,transparent)}
+.pop .md h3{font-weight:400;font-size:1.08rem;margin:2.25rem 0 1rem}
+.pop .md h4,.pop .md h5,.pop .md h6{font-weight:500;font-size:1rem;margin:1.75rem 0 .75rem}
+.pop .md strong{font-weight:500}
+.pop .md ul{list-style:disc}.pop .md ol{list-style:decimal}.pop .md li::marker{color:var(--muted)}
+.pop .md li>ul,.pop .md li>ol{margin:.35rem 0 0}
+.pop .md blockquote{border-left:2px solid var(--line);padding:.1rem 0 .1rem 1.2em}
+.pop .md :not(pre)>code{padding:.05rem .35rem;border-radius:4px;background:color-mix(in oklch,var(--line) 14%,transparent)}
+.pop .md pre{padding:1rem 1.15rem;border:1px solid color-mix(in oklch,var(--line) 45%,transparent);border-radius:10px;background:color-mix(in oklch,var(--line) 7%,var(--bg));line-height:1.6;font-size:.92em}
+.pop .md pre code{font-size:.9em}
+.pop .md table{font-size:.92em;margin-bottom:1.75rem}
+.pop .md th,.pop .md td{padding:.45rem 1rem .45rem 0;border-bottom:1px solid color-mix(in oklch,var(--line) 35%,transparent)}
+.pop .md th{border-bottom-color:var(--line)}.pop .md td:first-child{white-space:normal;min-width:6em}
+.pop .md figure{margin:2rem 0}
+.pop .md figure img,.pop .md p img{display:block;width:100%;height:auto;border-radius:10px;border:1px solid color-mix(in oklch,var(--line) 35%,transparent);background:color-mix(in oklch,var(--line) 8%,var(--bg))}
+.pop .md figcaption{margin-top:.6rem;color:var(--muted);font-size:.85em;text-align:center}
+.pop .md hr{border:0;border-top:1px solid var(--line);margin:2.5rem 0}
+.pop #c .md a{text-decoration:underline;text-decoration-color:var(--line)}

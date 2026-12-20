@@ -1,6 +1,7 @@
 // Posts from followed standard.site publications (e.g. Team JISAKU). A document is
 // shown only when its publication proves the site link: the publication's URL serves
 // its AT-URI at /.well-known/site.standard.publication (https://standard.site/docs/verification).
+import { resolveBlobs } from '../build/safe.ts';
 import type { Post } from '../shared/types.ts';
 
 const UA = 'oriom.dev-feeds (+https://oriom.dev)';
@@ -66,6 +67,9 @@ export async function fetchFollowed(follow: { handle: string; name: string }[]):
         if (!base || typeof v.title !== 'string' || !v.publishedAt) continue;
         const rkey = r.uri.split('/').pop()!;
         if (!/^[a-zA-Z0-9._:~-]{1,512}$/.test(rkey)) continue;
+        // the body as written, when the document carries it as Markdown (e.g. dev.jisaku.content.markdown);
+        // its `blob:<cid>` images become URLs of the author's blobs
+        const md = typeof v.content?.text === 'string' && /markdown/i.test(String(v.content.$type ?? '')) ? v.content.text as string : null;
         posts.push({
           slug: `${f.handle}/${rkey}`,
           path: `/blog/${f.handle}/${rkey}`,
@@ -74,7 +78,8 @@ export async function fetchFollowed(follow: { handle: string; name: string }[]):
           updated: v.updatedAt ? day(v.updatedAt) : undefined,
           description: String(v.description ?? '').slice(0, 3000),
           tags: Array.isArray(v.tags) ? v.tags.filter((t: unknown) => typeof t === 'string').slice(0, 20) : [],
-          body: String(v.textContent ?? v.description ?? ''),
+          body: md !== null ? resolveBlobs(md, did).slice(0, 200_000) : String(v.textContent ?? v.description ?? ''),
+          ...(md !== null ? { markdown: true } : {}),
           author: { name: f.name, handle: f.handle, did },
           external: base + (typeof v.path === 'string' ? (v.path.startsWith('/') ? v.path : `/${v.path}`) : ''),
           atUri: r.uri,
