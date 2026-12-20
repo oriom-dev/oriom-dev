@@ -1,7 +1,7 @@
 // Posts from followed standard.site publications (e.g. Team JISAKU). A document is
 // shown only when its publication proves the site link: the publication's URL serves
 // its AT-URI at /.well-known/site.standard.publication (https://standard.site/docs/verification).
-import { resolveBlobs } from '../build/safe.ts';
+import { CID, resolveImages } from '../build/safe.ts';
 import type { Post } from '../shared/types.ts';
 
 const UA = 'oriom.dev-feeds (+https://oriom.dev)';
@@ -52,6 +52,28 @@ export async function verified(pubUri: string, url: string): Promise<boolean> {
 
 const day = (s: string) => (s ?? '').slice(0, 10);
 
+/**
+ * A document's body. Markdown when its `content` is one of the Markdown formats we know:
+ * - at.markpub.markdown (https://markpub.at/): text.markdown, GFM (a single newline is
+ *   no break); images as http(s) URLs, those ending in a CID of `images` served from here
+ * - dev.jisaku.content.markdown: text, every newline a break; images as blob:<cid>
+ * Otherwise textContent, plain text (standard.site's rule). Exported for the tests.
+ */
+export function documentBody(v: any, did: string): { body: string; markdown?: 'gfm' | 'breaks'; cids: string[] } {
+  const c = v?.content;
+  const md = c?.$type === 'at.markpub.markdown' && typeof c.text?.markdown === 'string' ? { text: c.text.markdown as string, markdown: 'gfm' as const }
+    : c?.$type === 'dev.jisaku.content.markdown' && typeof c.text === 'string' ? { text: c.text as string, markdown: 'breaks' as const }
+    : null;
+  if (!md) return { body: String(v?.textContent ?? v?.description ?? ''), cids: [] };
+  const listed = new Set<string>();
+  for (const i of Array.isArray(c.images) ? c.images : []) {
+    const cid = i?.image?.ref?.$link;
+    if (typeof cid === 'string' && CID.test(cid)) listed.add(cid);
+  }
+  const r = resolveImages(md.text.slice(0, 200_000), did, listed);
+  return { body: r.md, markdown: md.markdown, cids: [...r.cids] };
+}
+
 export async function fetchFollowed(follow: { handle: string; name: string }[]): Promise<Post[]> {
   const posts: Post[] = [];
   for (const f of follow) {
@@ -67,9 +89,7 @@ export async function fetchFollowed(follow: { handle: string; name: string }[]):
         if (!base || typeof v.title !== 'string' || !v.publishedAt) continue;
         const rkey = r.uri.split('/').pop()!;
         if (!/^[a-zA-Z0-9._:~-]{1,512}$/.test(rkey)) continue;
-        // the body as written, when the document carries it as Markdown (e.g. dev.jisaku.content.markdown);
-        // its `blob:<cid>` images become URLs of the author's blobs
-        const md = typeof v.content?.text === 'string' && /markdown/i.test(String(v.content.$type ?? '')) ? v.content.text as string : null;
+        const doc = documentBody(v, did);
         posts.push({
           slug: `${f.handle}/${rkey}`,
           path: `/blog/${f.handle}/${rkey}`,
@@ -78,8 +98,9 @@ export async function fetchFollowed(follow: { handle: string; name: string }[]):
           updated: v.updatedAt ? day(v.updatedAt) : undefined,
           description: String(v.description ?? '').slice(0, 3000),
           tags: Array.isArray(v.tags) ? v.tags.filter((t: unknown) => typeof t === 'string').slice(0, 20) : [],
-          body: md !== null ? resolveBlobs(md, did).slice(0, 200_000) : String(v.textContent ?? v.description ?? ''),
-          ...(md !== null ? { markdown: true } : {}),
+          body: doc.body,
+          ...(doc.markdown ? { markdown: doc.markdown } : {}),
+          ...(doc.cids.length ? { blobs: { did, pds, cids: doc.cids } } : {}),
           author: { name: f.name, handle: f.handle, did },
           external: base + (typeof v.path === 'string' ? (v.path.startsWith('/') ? v.path : `/${v.path}`) : ''),
           atUri: r.uri,

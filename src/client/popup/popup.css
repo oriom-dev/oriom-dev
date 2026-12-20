@@ -74,3 +74,4 @@ html.popped body{overflow:hidden}
 .pop .md figcaption{margin-top:.6rem;color:var(--muted);font-size:.85em;text-align:center}
 .pop .md hr{border:0;border-top:1px solid var(--line);margin:2.5rem 0}
 .pop #c .md a{text-decoration:underline;text-decoration-color:var(--line)}
+.pop .md figure.video iframe{display:block;width:100%;aspect-ratio:16/9;height:auto;border:0;border-radius:10px;background:color-mix(in oklch,var(--line) 8%,var(--bg))}

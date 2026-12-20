@@ -1,5 +1,6 @@
 import http from 'node:http';
 import { App, type Reply, type Req } from './app.ts';
+import { Blobs } from './blobs.ts';
 import { Counter } from './counter.ts';
 import { http09Server } from './http09.ts';
 import { startStats } from './stats.ts';
@@ -10,6 +11,7 @@ const counter = new Counter(env.STATE_DIR ? `${env.STATE_DIR}/counter.json` : un
 const stats = startStats(counter, { agentSocket: env.CLUSTER_AGENT_SOCKET });
 const app = new App(counter, stats, undefined, env.ADMIN_PATH ?? '');
 if (env.NODE_ENV === 'development') app.watch();
+const blobs = new Blobs(); // followed posts' images, from their authors' PDS
 // OGP images: resvg and the fonts load in the background
 import('./og.ts').then(({ ogMaker }) => ogMaker()).then((m) => {
   app.og = m;
@@ -38,6 +40,7 @@ if (env.FEEDS !== '0') {
     }
     setPublication(own?.publication ?? '');
     app.publication = own?.publication ?? '';
+    blobs.set(posts);
     app.setPages(buildPages(loadWorks(), posts, comments));
   };
   // one refresh at a time; a request while one runs queues exactly one more
@@ -72,6 +75,15 @@ const secureOf = (req: http.IncomingMessage) =>
 const server = http.createServer((req, res) => {
   if (req.method !== 'GET' && req.method !== 'HEAD') {
     res.writeHead(405, { allow: 'GET, HEAD', 'content-type': 'text/plain' }).end('Method Not Allowed\n');
+    return;
+  }
+  if (req.url?.startsWith('/blob/')) {
+    const pathname = req.url.split('?')[0]!;
+    void blobs.respond(pathname).catch((): Reply => ({ status: 502, headers: { 'content-type': 'text/plain' }, body: 'error\n' })).then((reply) => {
+      const body = typeof reply.body === 'string' ? Buffer.from(reply.body) : reply.body;
+      res.writeHead(reply.status, { ...reply.headers, 'content-length': body.length });
+      res.end(req.method === 'HEAD' ? undefined : body);
+    });
     return;
   }
   const r: Req = {

@@ -177,7 +177,10 @@ export function postMarkdown(p: Post, target: Target = 'md', comments?: Comments
   const by = p.author.did === AUTHOR.did ? '' : `・${p.author.name}`;
   const ext = p.external ? `\n\n元の記事：<${p.external}>` : '';
   // another site's Markdown: sanitized HTML (one block); its plain text: escaped
-  const body = !p.external ? p.body : p.markdown && target === 'html' ? externalMarkdownHtml(p.body, p.external) : plain(p.body, target);
+  const body = !p.external ? p.body
+    : !p.markdown ? plain(p.body, target)
+    : target === 'html' ? externalMarkdownHtml(p.body, p.external, p.markdown === 'breaks')
+    : p.body.replace(/\]\(\/blob\//g, `](${ORIGIN}/blob/`); // the .md version: absolute image URLs
   const title = p.external && target === 'html' ? esc(p.title) : p.title;
   const cs = commentSection(comments ?? (p.bsky ? { url: `https://bsky.app/profile/${p.bsky.uri.split('/')[2]}/post/${p.bsky.uri.split('/').pop()}`, count: 0, comments: [] } : undefined), target);
   return `# ${title}\n\n${p.date}${by}${p.tags.length ? `・${p.tags.map((t) => `#${target === 'html' ? esc(t) : t}`).join(' ')}` : ''}\n\n${body}${ext}${cs && `\n\n${cs}`}`;

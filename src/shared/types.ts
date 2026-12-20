@@ -33,7 +33,10 @@ export interface Post {
   body: string; // markdown
   author: { name: string; handle?: string; did?: string };
   external?: string; // canonical URL when the post lives on another site
-  markdown?: boolean; // external only: body is Markdown (shown sanitized), not plain text
+  /** external only: the body is Markdown (shown sanitized), GFM or with every newline a break */
+  markdown?: 'gfm' | 'breaks';
+  /** external only: the author's blobs its images use, served at /blob/<did>/<cid> */
+  blobs?: { did: string; pds: string; cids: string[] };
   atUri?: string; // site.standard.document record
   bsky?: { uri: string; cid: string }; // its announcement on Bluesky (bskyPostRef): replies are the comments
 }

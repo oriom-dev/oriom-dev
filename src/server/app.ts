@@ -8,7 +8,7 @@ import { composeHtml, composeMd, pageData } from '../shared/compose.ts';
 import { compactStats } from '../shared/stats.ts';
 import { resolve } from '../shared/routes.ts';
 import type { PageOut, SiteBundle, Stats, Variant } from '../shared/types.ts';
-import { IMG_ORIGIN } from '../build/safe.ts';
+import { VIDEO_ORIGIN } from '../build/safe.ts';
 import { maybe3d, pickVariant } from '../shared/variant.ts';
 import type { Counter } from './counter.ts';
 import type { OgMaker } from './og.ts';
@@ -46,8 +46,9 @@ function csp(site: SiteBundle, v: Variant): string {
     "default-src 'none'",
     `script-src ${site.scriptHashes[v].join(' ')}`,
     "style-src 'unsafe-inline'",
-    // followed sites' post images, from Bluesky's image CDN (src/build/safe.ts)
-    `img-src 'self' data: blob: ${IMG_ORIGIN}`,
+    "img-src 'self' data: blob:",
+    // YouTube videos in followed sites' posts (src/build/safe.ts)
+    `frame-src ${VIDEO_ORIGIN}`,
     "connect-src 'self'",
     "manifest-src 'self'",
     "worker-src 'self'",
