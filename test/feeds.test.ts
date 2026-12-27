@@ -208,15 +208,17 @@ test('documents are gathered from the author, the followed accounts and the inde
     ] });
     return new Response('', { status: 404 });
   });
+  const allow = () => 'allow' as const;
   const feeds = new Feeds([{ handle: 'team.example', name: 'Team' }]);
-  const list = async () => (await feeds.refresh()).map((p) => [p.path, p.author.name]).sort();
+  const list = async () => (await feeds.refresh(new Set(), allow), feeds.shown(allow)).map((p) => [p.path, p.author.name]).sort();
   const all = [
     ['/blog/a.example/named', 'Other'],
     ['/blog/loose.example/loose', 'oriom'],
     ['/blog/team.example/by-me', 'oriom'],
     ['/blog/team.example/same', 'Team'], // not the other account's
   ];
-  const first = await feeds.refresh();
+  await feeds.refresh(new Set(), allow);
+  const first = feeds.shown(allow);
   assert.deepEqual(first.map((p) => [p.path, p.author.name]).sort(), all);
   // the images come from the account that holds the document
   assert.deepEqual(first.find((p) => p.path.endsWith('by-me'))!.blobs, { did: AUTHOR_DID, pds: 'https://mine.pds.example', cids: [CIDS] });
@@ -226,6 +228,20 @@ test('documents are gathered from the author, the followed accounts and the inde
     assert.deepEqual(await list(), all, h);
     down.delete(h);
   }
+  // only the allowed accounts are shown; the rest wait, except the blocked ones
+  const none = () => undefined;
+  const mine = all.filter(([, name]) => name === 'oriom');
+  const names = (d: Parameters<typeof feeds.shown>[0]) => feeds.shown(d).map((p) => [p.path, p.author.name]).sort();
+  assert.deepEqual(names(none), mine);
+  assert.deepEqual(names((did) => (did === OTHER ? 'allow' : undefined)), [all[0], all[1], all[2], ['/blog/team.example/same', 'Other']]);
+  assert.deepEqual(feeds.waiting(none).map((w) => [w.did, w.name, w.handle, w.posts.map((p) => p.title).sort()]), [[DID, 'Team', 'team.example', ['same']], [OTHER, 'Other', 'other.example', ['named', 'same']]]);
+  assert.deepEqual(feeds.waiting((did) => (did === OTHER ? 'block' : 'allow')), []);
+  // a blocked account is not even read, nor kept when its server is down
+  await feeds.refresh(new Set(), (did) => (did === OTHER ? 'block' : undefined));
+  assert.deepEqual(feeds.waiting(none).map((w) => w.did), [DID]);
+  assert.deepEqual(names(allow), all.slice(1));
+  await feeds.refresh(new Set(), none);
+  assert.deepEqual(names(none), mine);
   delete others.named; // deleted: gone at the next read
   assert.deepEqual(await list(), all.slice(1));
 });

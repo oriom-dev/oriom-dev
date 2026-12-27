@@ -23,7 +23,7 @@
             fileset = pkgs.lib.fileset.unions [ ./package.json ./package-lock.json ./tsconfig.json ./src ./content ./test ];
           };
           nodejs = pkgs.nodejs_24;
-          npmDepsHash = "sha256-ck7IV/USX2y2k+DT6q2kTdS+m1ARm8s3ZlPjIixKMK0=";
+          npmDepsHash = "sha256-bngr9wFpGczWlxATX3OVzb/JTo3mZhl5PdLgzi4xwfg=";
           npmFlags = [ "--ignore-scripts" ];
           doCheck = true;
           checkPhase = "npm test";

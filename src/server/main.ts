@@ -3,6 +3,8 @@ import { App, type Reply, type Req } from './app.ts';
 import { Blobs } from './blobs.ts';
 import { Counter } from './counter.ts';
 import { http09Server } from './http09.ts';
+import { ORIGIN } from '../shared/standard.ts';
+import type { Manage, ManageReply } from './manage.ts';
 import { startStats } from './stats.ts';
 
 const env = process.env;
@@ -21,6 +23,9 @@ import('./og.ts').then(({ ogMaker }) => ogMaker()).then((m) => {
 // Run-time pages: the site's own posts (on its PDS, written from the admin page), posts
 // for other standard.site publications (src/server/feeds.ts), and the Bluesky replies under every post.
 // Only the pages are rebuilt, never the templates.
+// Other accounts' posts need the owner's decision (access.ts, kept in S3), made on /admin
+// (manage.ts); without that configuration none of them is shown.
+let manage: Manage | null = null;
 if (env.FEEDS !== '0') {
   const { Feeds } = await import('./feeds.ts');
   const { fetchOwn } = await import('./own.ts');
@@ -29,20 +34,38 @@ if (env.FEEDS !== '0') {
   const { setPublication } = await import('../build/render.ts');
   const { loadStandard, loadWorks } = await import('../build/content.ts');
   const feeds = new Feeds(loadStandard().follow);
+  const { Access, s3Object } = await import('./access.ts');
+  const access = env.ACCESS_S3_URL
+    ? new Access(s3Object({ url: env.ACCESS_S3_URL, region: env.AWS_REGION ?? 'garage', accessKeyId: env.AWS_ACCESS_KEY_ID ?? '', secretAccessKey: env.AWS_SECRET_ACCESS_KEY ?? '' }))
+    : null;
+  const decision: import('./feeds.ts').Decision = (did) => access?.of(did);
+  let comments: import('../shared/types.ts').Comments = {};
+  let gathered = false;
   let own: import('./own.ts').Own | null = null; // the last good read: a PDS hiccup keeps the posts
   const refresh = async () => {
     try { own = await fetchOwn(); } catch (e) { console.warn('own posts:', (e as Error).message); }
-    const others = await feeds.refresh(new Set(own?.posts.map((p) => p.atUri ?? '')));
-    const posts = [...(own?.posts ?? []), ...others].sort((a, b) => b.date.localeCompare(a.date));
-    const comments: import('../shared/types.ts').Comments = {};
-    for (const p of posts) {
-      if (!p.bsky) continue;
-      try { comments[p.path] = await fetchComments(p.bsky.uri); } catch (e) { console.warn(`comments ${p.path}:`, (e as Error).message); }
+    try { await access?.load(); } catch (e) {
+      console.warn((e as Error).message);
+      if (!access!.ready) setTimeout(tick, 30_000).unref(); // until then nobody else is shown
     }
+    await feeds.refresh(new Set(own?.posts.map((p) => p.atUri ?? '')), decision);
+    gathered = true;
+    const read: typeof comments = {};
+    for (const p of posts()) {
+      if (!p.bsky) continue;
+      try { read[p.path] = await fetchComments(p.bsky.uri); } catch (e) { console.warn(`comments ${p.path}:`, (e as Error).message); }
+    }
+    comments = read;
+    publish();
+  };
+  const posts = () => [...(own?.posts ?? []), ...feeds.shown(decision)].sort((a, b) => b.date.localeCompare(a.date));
+  /** The pages as the decisions are now. */
+  const publish = () => {
+    const all = posts();
     setPublication(own?.publication ?? '');
     app.publication = own?.publication ?? '';
-    blobs.set(posts);
-    app.setPages(buildPages(loadWorks(), posts, comments));
+    blobs.set(all);
+    app.setPages(buildPages(loadWorks(), all, comments));
   };
   // one refresh at a time; a request while one runs queues exactly one more
   let running: Promise<void> | null = null, again = false;
@@ -57,6 +80,21 @@ if (env.FEEDS !== '0') {
   void tick();
   setInterval(tick, 10 * 60_000).unref();
   app.onRefresh = () => void tick(); // the admin page asks after it writes
+  if (access && env.ADMIN_OIDC_ISSUER) {
+    const { readFileSync } = await import('node:fs');
+    const { Manage } = await import('./manage.ts');
+    const secret = (name: string) => readFileSync(`${env.ADMIN_OIDC_DIR}/${name}`, 'utf8').trim();
+    manage = new Manage({
+      origin: ORIGIN,
+      issuer: env.ADMIN_OIDC_ISSUER,
+      clientId: env.ADMIN_OIDC_CLIENT_ID ?? '',
+      clientSecret: secret('client-secret'),
+      subject: secret('admin-sub'),
+      access,
+      waiting: () => (gathered ? feeds.waiting(decision) : null),
+      changed: () => { publish(); void tick(); }, // at once, then again with comments and new documents
+    });
+  }
 }
 
 // Behind Caddy: trust X-Forwarded-For and -Proto only from it. Directly on this machine
@@ -73,18 +111,44 @@ const clientOf = (req: http.IncomingMessage) => {
 const secureOf = (req: http.IncomingMessage) =>
   loopback(req) && (req.headers['x-forwarded-proto'] === 'https' || (!TRUST_PROXY && env.NODE_ENV === 'development' && !req.headers['x-forwarded-for']));
 
+const send = (req: http.IncomingMessage, res: http.ServerResponse, reply: Reply | ManageReply) => {
+  const body = typeof reply.body === 'string' ? Buffer.from(reply.body) : reply.body;
+  res.writeHead(reply.status, { ...reply.headers, 'content-length': body.length });
+  res.end(req.method === 'HEAD' ? undefined : body);
+};
+const ERROR: Reply = { status: 500, headers: { 'content-type': 'text/plain; charset=utf-8', 'cache-control': 'no-store' }, body: 'error\n' };
+
+/** A form's body, bounded: null when it is larger. */
+async function formBody(req: http.IncomingMessage): Promise<string | null> {
+  const chunks: Buffer[] = [];
+  let n = 0;
+  for await (const c of req) {
+    if ((n += c.length) > 4096) return null;
+    chunks.push(c);
+  }
+  return Buffer.concat(chunks).toString('utf8');
+}
+
+async function managed(m: Manage, req: http.IncomingMessage, res: http.ServerResponse) {
+  const body = req.method === 'POST' ? await formBody(req) : '';
+  if (body === null) { send(req, res, { status: 413, headers: { 'content-type': 'text/plain', connection: 'close' }, body: 'too large\n' }); return; }
+  const h = req.headers;
+  send(req, res, await m.respond({ method: req.method ?? '', url: req.url ?? '', cookie: h.cookie, origin: h.origin, contentType: h['content-type'], body }));
+}
+
 const server = http.createServer((req, res) => {
+  // only over TLS: on plain HTTP the management page is not there at all
+  if (manage && secureOf(req) && /^\/admin(?:[/?]|$)/.test(req.url ?? '')) {
+    managed(manage, req, res).catch((e) => { console.warn('manage:', (e as Error).message); if (!res.headersSent) send(req, res, ERROR); else res.destroy(); });
+    return;
+  }
   if (req.method !== 'GET' && req.method !== 'HEAD') {
     res.writeHead(405, { allow: 'GET, HEAD', 'content-type': 'text/plain' }).end('Method Not Allowed\n');
     return;
   }
   if (req.url?.startsWith('/blob/')) {
     const pathname = req.url.split('?')[0]!;
-    void blobs.respond(pathname).catch((): Reply => ({ status: 502, headers: { 'content-type': 'text/plain' }, body: 'error\n' })).then((reply) => {
-      const body = typeof reply.body === 'string' ? Buffer.from(reply.body) : reply.body;
-      res.writeHead(reply.status, { ...reply.headers, 'content-length': body.length });
-      res.end(req.method === 'HEAD' ? undefined : body);
-    });
+    void blobs.respond(pathname).catch((): Reply => ({ status: 502, headers: { 'content-type': 'text/plain' }, body: 'error\n' })).then((reply) => send(req, res, reply));
     return;
   }
   const r: Req = {
@@ -100,9 +164,7 @@ const server = http.createServer((req, res) => {
   let reply: Reply;
   try { reply = app.respond(r); }
   catch (e) { console.warn('http:', e); reply = { status: 500, headers: { 'content-type': 'text/plain; charset=utf-8' }, body: 'error\n' }; }
-  const body = typeof reply.body === 'string' ? Buffer.from(reply.body) : reply.body;
-  res.writeHead(reply.status, { ...reply.headers, 'content-length': body.length });
-  res.end(req.method === 'HEAD' ? undefined : body);
+  send(req, res, reply);
 });
 server.keepAliveTimeout = 65_000;
 server.listen(Number(port), host, () => console.log(`http on ${host}:${port}`));

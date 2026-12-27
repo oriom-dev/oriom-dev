@@ -3,11 +3,13 @@
 //   - it is in the author's repository, or its `contributors` name the author
 //     (site.standard.document#contributor, https://standard.site/docs/lexicons/document/);
 //   - its `content` is a format we can draw, or it has only `textContent`.
+// Another account's is shown only once the owner has allowed that account (access.ts).
 // The author's documents for this site's own publication are own.ts's.
 import { AUTHOR } from '../build/content.ts';
 import { CID, DID, resolveImages } from '../build/safe.ts';
 import { AUTHOR_DID, DOCUMENT, MARKDOWN, ORIGIN, PUBLICATION } from '../shared/standard.ts';
 import type { Post } from '../shared/types.ts';
+import type { Standing } from './access.ts';
 
 const UA = 'oriom.dev-feeds (+https://oriom.dev)';
 const get = async (url: string) => {
@@ -155,18 +157,32 @@ const AT = /^at:\/\/([^/]+)\/([a-zA-Z0-9.]+)\/([a-zA-Z0-9._:~-]{1,512})$/;
 /** The index of links between records (no PDS knows who names it): https://constellation.microcosm.blue/ */
 const INDEX = 'https://constellation.microcosm.blue/xrpc/blue.microcosm.links.getBacklinks';
 const MAX_CONTRIBUTED = 200;
+const MAX_PAGES = 20;
+/** Of an account nobody has decided about: enough to decide, too few to crowd out the others. */
+const MAX_WAITING = 5;
 
-/** The documents of any account that name the author as a contributor. */
-async function contributed(): Promise<string[]> {
+export type Decision = (did: string) => Standing | undefined;
+/** An account without a decision, and its documents that would be shown. */
+export interface Waiting { did: string; name: string; handle: string; posts: { title: string; url: string }[] }
+const accountOf = (atUri: string) => AT.exec(atUri)?.[1] ?? '';
+
+/** The documents of any account (but the blocked ones) that name the author as a contributor. */
+async function contributed(decision: Decision): Promise<string[]> {
+  const count = new Map<string, number>();
   const uris: string[] = [];
-  let cursor = '';
+  let cursor = '', pages = 0;
   do {
     const u = new URL(INDEX);
     u.search = String(new URLSearchParams({ subject: AUTHOR_DID, source: `${DOCUMENT}:contributors[].did`, limit: '100', ...(cursor ? { cursor } : {}) }));
     const j = await getJson(u);
-    for (const r of j.records) if (DID.test(r?.did) && RKEY.test(r?.rkey)) uris.push(`at://${r.did}/${DOCUMENT}/${r.rkey}`);
+    for (const r of j.records) {
+      if (!DID.test(r?.did) || !RKEY.test(r?.rkey) || decision(r.did) === 'block') continue;
+      const n = (count.get(r.did) ?? 0) + 1;
+      count.set(r.did, n);
+      if (n <= MAX_WAITING || decision(r.did) === 'allow' || r.did === AUTHOR_DID) uris.push(`at://${r.did}/${DOCUMENT}/${r.rkey}`);
+    }
     cursor = typeof j.cursor === 'string' ? j.cursor : '';
-  } while (cursor && uris.length < MAX_CONTRIBUTED);
+  } while (cursor && ++pages < MAX_PAGES && uris.length < MAX_CONTRIBUTED);
   return uris.slice(0, MAX_CONTRIBUTED);
 }
 
@@ -174,6 +190,7 @@ async function contributed(): Promise<string[]> {
  * The documents to show from other sites. Candidates come from the author's repository, the
  * accounts of `follow` (read directly, so they do not depend on the index) and the index;
  * the same rule decides about all of them. What cannot be read now keeps its last good state.
+ * All that qualify are kept; `shown` and `waiting` divide them by the owner's decisions.
  */
 export class Feeds {
   private last = new Map<string, Post>(); // at-uri -> post
@@ -182,7 +199,7 @@ export class Feeds {
 
   constructor(follow: { handle: string; name: string }[]) { this.follow = follow; }
 
-  async refresh(own: Set<string> = new Set()): Promise<Post[]> {
+  async refresh(own: Set<string>, decision: Decision): Promise<void> {
     const warn = (what: string, e: unknown) => console.warn(`feeds: ${what}: ${(e as Error).message}`);
     const once = <T>(f: (k: string) => Promise<T>) => {
       const m = new Map<string, Promise<T>>();
@@ -218,8 +235,8 @@ export class Feeds {
     const keep = (uri: string) => { const p = this.last.get(uri); if (p) next.set(uri, p); };
     const gone = new Set<string>();
     const consider = async (r: Rec, repo: () => Promise<Repo>) => {
-      if (own.has(r.uri) || next.has(r.uri)) return;
-      const did = AT.exec(r.uri)?.[1] ?? '';
+      const did = accountOf(r.uri);
+      if (own.has(r.uri) || next.has(r.uri) || (did !== AUTHOR_DID && decision(did) === 'block')) return;
       try {
         if (!isOurs(did, r.value) || !documentBody(r.value, did)) { gone.add(r.uri); return; }
         const site = await siteOf(r.value.site);
@@ -245,8 +262,8 @@ export class Feeds {
 
     await account(AUTHOR.handle, async () => ({ did: AUTHOR_DID, pds: await pdsOf(AUTHOR_DID) }), () => AUTHOR, AUTHOR_DID);
     for (const f of this.follow) await account(f.handle, () => resolve(f.handle), (did) => ({ name: f.name, handle: f.handle, did }));
-    try { this.index = await contributed(); } catch (e) { warn('index', e); }
-    const queue = this.index.filter((uri) => !next.has(uri) && !gone.has(uri) && !own.has(uri));
+    try { this.index = await contributed(decision); } catch (e) { warn('index', e); }
+    const queue = this.index.filter((uri) => !next.has(uri) && !gone.has(uri) && !own.has(uri) && (accountOf(uri) === AUTHOR_DID || decision(accountOf(uri)) !== 'block'));
     await Promise.all(Array.from({ length: 6 }, async () => {
       for (let uri = queue.shift(); uri; uri = queue.shift()) {
         const did = AT.exec(uri)![1]!;
@@ -256,8 +273,26 @@ export class Feeds {
       }
     }));
     this.last = next;
+  }
+
+  /** The author's, and those of the accounts allowed: the one place that decides what is public. */
+  shown(decision: Decision): Post[] {
     // one page per address: `own` and the first source win (another account may pick the same rkey)
     const paths = new Set<string>();
-    return [...next.values()].filter((p) => !paths.has(p.path) && paths.add(p.path));
+    return [...this.last].filter(([uri]) => accountOf(uri) === AUTHOR_DID || decision(accountOf(uri)) === 'allow')
+      .map(([, p]) => p).filter((p) => !paths.has(p.path) && paths.add(p.path));
+  }
+
+  /** The accounts to decide about. */
+  waiting(decision: Decision): Waiting[] {
+    const by = new Map<string, Waiting>();
+    for (const [uri, p] of this.last) {
+      const did = accountOf(uri);
+      if (did === AUTHOR_DID || decision(did)) continue;
+      const w = by.get(did) ?? { did, name: p.author.name, handle: p.author.handle ?? '', posts: [] };
+      if (w.posts.length < MAX_WAITING) w.posts.push({ title: p.title, url: p.external! });
+      by.set(did, w);
+    }
+    return [...by.values()];
   }
 }

@@ -77,7 +77,7 @@ function privateCsp(hashes: string[]): string {
   ].join('; ');
 }
 
-const SECURITY = {
+export const SECURITY = {
   'x-content-type-options': 'nosniff',
   'referrer-policy': 'strict-origin-when-cross-origin',
   'cross-origin-opener-policy': 'same-origin',

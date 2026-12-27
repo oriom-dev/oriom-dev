@@ -16,6 +16,7 @@ const CSS = `
 body{margin:0;background:var(--bg);color:var(--fg);font:15px/1.7 system-ui,sans-serif}
 header{display:flex;align-items:center;gap:1rem;padding:.8rem 1rem;border-bottom:1px solid var(--line)}
 header b{margin-right:auto;font-weight:500}
+header a{color:var(--acc)}
 main{max-width:48rem;margin:0 auto;padding:1rem 1rem 4rem}
 h2{font-size:1.15rem;font-weight:600;margin:1.6rem 0 .6rem}
 h3{font-size:1rem;margin:0}
@@ -48,7 +49,7 @@ pre{margin:0;padding:.8rem;border:1px solid var(--line);border-radius:.4rem;over
 
 export function writeAdmin(out: string): void {
   const js = inline(bundleJs(path.join(ROOT, 'src/client/admin/main.ts'), 'esm'));
-  writeFileSync(path.join(out, 'admin.html'), `<!doctype html><html lang="ja"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><meta name="robots" content="noindex,nofollow"><title>管理 | oriom.dev</title><link rel="icon" href="/icon.svg"><style>${CSS}</style></head><body><header><b>oriom.dev 管理</b><button id="signout" type="button">サインアウト</button></header><main></main><script type="module">${js}</script></body></html>`);
+  writeFileSync(path.join(out, 'admin.html'), `<!doctype html><html lang="ja"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><meta name="robots" content="noindex,nofollow"><title>管理 | oriom.dev</title><link rel="icon" href="/icon.svg"><style>${CSS}</style></head><body><header><b>oriom.dev 管理</b><a href="/admin">投稿者</a><button id="signout" type="button">サインアウト</button></header><main></main><script type="module">${js}</script></body></html>`);
   // the authorization server sends the browser here; it goes on to the admin page
   const cb = `const p=sessionStorage.getItem('oriom.admin');location.replace(p&&/^\\/[A-Za-z0-9_-]{16,128}$/.test(p)?p+location.hash:'/')`;
   writeFileSync(path.join(out, 'oauth-callback.html'), `<!doctype html><html lang="ja"><head><meta charset="utf-8"><meta name="robots" content="noindex"><title>oriom.dev</title></head><body><script>${cb}</script></body></html>`);
