@@ -1,7 +1,9 @@
 // Posts from followed standard.site publications (e.g. Team JISAKU). A document is
 // shown only when its publication proves the site link: the publication's URL serves
 // its AT-URI at /.well-known/site.standard.publication (https://standard.site/docs/verification).
+import { AUTHOR } from '../build/content.ts';
 import { CID, resolveImages } from '../build/safe.ts';
+import { AUTHOR_DID, DOCUMENT, PUBLICATION } from '../shared/standard.ts';
 import type { Post } from '../shared/types.ts';
 
 const UA = 'oriom.dev-feeds (+https://oriom.dev)';
@@ -74,41 +76,62 @@ export function documentBody(v: any, did: string): { body: string; markdown?: 'g
   return { body: r.md, markdown: md.markdown, cids: [...r.cids] };
 }
 
+type Rec = { uri: string; value: any };
+interface Repo { did: string; pds: string; author: Post['author'] }
+
+/** One repository's documents in a followed site's verified publications (at-uri -> url). */
+function followedPosts(handle: string, pubs: Map<string, string>, { did, pds, author }: Repo, docs: Rec[]): Post[] {
+  const posts: Post[] = [];
+  for (const r of docs) {
+    const v = r.value;
+    const base = pubs.get(v?.site);
+    if (!base || typeof v.title !== 'string' || !v.publishedAt) continue;
+    const rkey = r.uri.split('/').pop()!;
+    if (!/^[a-zA-Z0-9._:~-]{1,512}$/.test(rkey)) continue;
+    const doc = documentBody(v, did);
+    posts.push({
+      slug: `${handle}/${rkey}`,
+      path: `/blog/${handle}/${rkey}`,
+      title: v.title.slice(0, 500),
+      date: day(v.publishedAt),
+      updated: v.updatedAt ? day(v.updatedAt) : undefined,
+      description: String(v.description ?? '').slice(0, 3000),
+      tags: Array.isArray(v.tags) ? v.tags.filter((t: unknown) => typeof t === 'string').slice(0, 20) : [],
+      body: doc.body,
+      ...(doc.markdown ? { markdown: doc.markdown } : {}),
+      ...(doc.cids.length ? { blobs: { did, pds, cids: doc.cids } } : {}),
+      author,
+      external: base + (typeof v.path === 'string' ? (v.path.startsWith('/') ? v.path : `/${v.path}`) : ''),
+      atUri: r.uri,
+      bsky: typeof v.bskyPostRef?.uri === 'string' && v.bskyPostRef.uri.startsWith('at://') ? { uri: v.bskyPostRef.uri, cid: String(v.bskyPostRef.cid ?? '') } : undefined,
+    });
+  }
+  return posts;
+}
+
+/**
+ * The followed sites' posts: the documents on the site's own account, and those the
+ * author of this site wrote for it, which are on the author's account (a member signs in
+ * with their own). No other account is read: anyone can name a publication in `site`.
+ */
 export async function fetchFollowed(follow: { handle: string; name: string }[]): Promise<Post[]> {
   const posts: Post[] = [];
+  const warn = (what: string) => (e: unknown) => { console.warn(`feeds: ${what}: ${(e as Error).message}`); return null; };
+  const mine = follow.length ? await (async () => {
+    const pds = await pdsOf(AUTHOR_DID);
+    return { repo: { did: AUTHOR_DID, pds, author: AUTHOR }, docs: await listRecords(pds, AUTHOR_DID, DOCUMENT) };
+  })().catch(warn(AUTHOR.handle)) : null;
   for (const f of follow) {
     try {
       const { did, pds } = await resolve(f.handle);
       const pubs = new Map<string, string>(); // at-uri -> url, verified only
-      for (const r of await listRecords(pds, did, 'site.standard.publication')) {
+      for (const r of await listRecords(pds, did, PUBLICATION)) {
         if (typeof r.value?.url === 'string' && (await verified(r.uri, r.value.url))) pubs.set(r.uri, r.value.url.replace(/\/+$/, ''));
       }
-      for (const r of await listRecords(pds, did, 'site.standard.document')) {
-        const v = r.value;
-        const base = pubs.get(v?.site);
-        if (!base || typeof v.title !== 'string' || !v.publishedAt) continue;
-        const rkey = r.uri.split('/').pop()!;
-        if (!/^[a-zA-Z0-9._:~-]{1,512}$/.test(rkey)) continue;
-        const doc = documentBody(v, did);
-        posts.push({
-          slug: `${f.handle}/${rkey}`,
-          path: `/blog/${f.handle}/${rkey}`,
-          title: v.title.slice(0, 500),
-          date: day(v.publishedAt),
-          updated: v.updatedAt ? day(v.updatedAt) : undefined,
-          description: String(v.description ?? '').slice(0, 3000),
-          tags: Array.isArray(v.tags) ? v.tags.filter((t: unknown) => typeof t === 'string').slice(0, 20) : [],
-          body: doc.body,
-          ...(doc.markdown ? { markdown: doc.markdown } : {}),
-          ...(doc.cids.length ? { blobs: { did, pds, cids: doc.cids } } : {}),
-          author: { name: f.name, handle: f.handle, did },
-          external: base + (typeof v.path === 'string' ? (v.path.startsWith('/') ? v.path : `/${v.path}`) : ''),
-          atUri: r.uri,
-          bsky: typeof v.bskyPostRef?.uri === 'string' && v.bskyPostRef.uri.startsWith('at://') ? { uri: v.bskyPostRef.uri, cid: String(v.bskyPostRef.cid ?? '') } : undefined,
-        });
-      }
+      if (mine && did !== AUTHOR_DID) posts.push(...followedPosts(f.handle, pubs, mine.repo, mine.docs));
+      posts.push(...followedPosts(f.handle, pubs, { did, pds, author: { name: f.name, handle: f.handle, did } }, await listRecords(pds, did, DOCUMENT)));
     } catch (e) {
-      console.warn(`feeds: ${f.handle}: ${(e as Error).message}`);
+      warn(f.handle)(e);
     }
   }
   return posts;

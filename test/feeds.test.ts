@@ -1,7 +1,8 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { postMarkdown, mdToHtml } from '../src/build/render.ts';
-import { documentBody, wellKnownUrl } from '../src/server/feeds.ts';
+import { documentBody, fetchFollowed, wellKnownUrl } from '../src/server/feeds.ts';
+import { AUTHOR_DID } from '../src/shared/standard.ts';
 import { youtubeEmbed } from '../src/build/safe.ts';
 
 test('well-known URL for root and sub-path publications', () => {
@@ -115,4 +116,38 @@ test('plain text from other sites stays plain when the document has no Markdown'
     body: '## not a heading', author: { name: 'Team', did: DID }, external: 'https://example.com/y',
   }, 'html'));
   assert.doesNotMatch(html, /<h2>not/);
+});
+
+test("a followed site's posts include those this site's author wrote for it on their own account", async (t) => {
+  const team = `at://${DID}/site.standard.publication/p1`;
+  const unproven = `at://${DID}/site.standard.publication/p2`;
+  const rec = (did: string, rkey: string, value: Record<string, unknown>) => ({ uri: `at://${did}/site.standard.document/${rkey}`, value: { title: rkey, publishedAt: '2026-12-24T15:23:00.000Z', path: `/blog/${rkey}`, ...value } });
+  const image = { content: { $type: 'at.markpub.markdown', text: { markdown: `![a](https://team.example/${CIDS})` }, images: [{ image: { ref: { $link: CIDS } } }] } };
+  let authorDown = false;
+  t.mock.method(console, 'warn', () => {});
+  t.mock.method(globalThis, 'fetch', async (input: string) => {
+    const u = new URL(input);
+    const repo = u.searchParams.get('repo'), collection = u.searchParams.get('collection');
+    if (u.pathname.endsWith('resolveHandle')) return Response.json({ did: DID });
+    if (u.host === 'plc.directory') return Response.json({ service: [{ id: '#atproto_pds', serviceEndpoint: `https://${u.pathname.endsWith(AUTHOR_DID) ? 'mine' : 'team'}.pds.example` }] });
+    if (u.href === 'https://team.example/.well-known/site.standard.publication') return new Response(team);
+    if (u.host === 'mine.pds.example' && authorDown) return new Response('', { status: 502 });
+    if (repo === DID && collection === 'site.standard.publication') return Response.json({ records: [{ uri: team, value: { url: 'https://team.example' } }, { uri: unproven, value: { url: 'https://unproven.example' } }] });
+    if (repo === DID) return Response.json({ records: [rec(DID, 'by-team', { site: team })] });
+    if (repo === AUTHOR_DID && collection === 'site.standard.document') return Response.json({ records: [
+      rec(AUTHOR_DID, 'by-me', { site: team, ...image }),
+      rec(AUTHOR_DID, 'own-site', { site: `at://${AUTHOR_DID}/site.standard.publication/x` }), // own.ts's
+      rec(AUTHOR_DID, 'not-proven', { site: unproven }),
+    ] });
+    return new Response('', { status: 404 });
+  });
+  const posts = await fetchFollowed([{ handle: 'team.example', name: 'Team' }]);
+  assert.deepEqual(posts.map((p) => [p.path, p.author.did, p.external]), [
+    ['/blog/team.example/by-me', AUTHOR_DID, 'https://team.example/blog/by-me'],
+    ['/blog/team.example/by-team', DID, 'https://team.example/blog/by-team'],
+  ]);
+  // the images come from the account that holds the document
+  assert.deepEqual(posts[0]!.blobs, { did: AUTHOR_DID, pds: 'https://mine.pds.example', cids: [CIDS] });
+  authorDown = true; // one account's failure keeps the other's posts
+  assert.deepEqual((await fetchFollowed([{ handle: 'team.example', name: 'Team' }])).map((p) => p.slug), ['team.example/by-team']);
 });
