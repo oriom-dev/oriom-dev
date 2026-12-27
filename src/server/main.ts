@@ -11,7 +11,7 @@ const counter = new Counter(env.STATE_DIR ? `${env.STATE_DIR}/counter.json` : un
 const stats = startStats(counter, { agentSocket: env.CLUSTER_AGENT_SOCKET });
 const app = new App(counter, stats, undefined, env.ADMIN_PATH ?? '');
 if (env.NODE_ENV === 'development') app.watch();
-const blobs = new Blobs(); // followed posts' images, from their authors' PDS
+const blobs = new Blobs(); // posts' images, from their authors' PDS
 // OGP images: resvg and the fonts load in the background
 import('./og.ts').then(({ ogMaker }) => ogMaker()).then((m) => {
   app.og = m;
@@ -19,20 +19,21 @@ import('./og.ts').then(({ ogMaker }) => ogMaker()).then((m) => {
 }).catch((e) => console.warn('og:', e));
 
 // Run-time pages: the site's own posts (on its PDS, written from the admin page), posts
-// from followed standard.site publications, and the Bluesky replies under every post.
+// for other standard.site publications (src/server/feeds.ts), and the Bluesky replies under every post.
 // Only the pages are rebuilt, never the templates.
 if (env.FEEDS !== '0') {
-  const { fetchFollowed } = await import('./feeds.ts');
+  const { Feeds } = await import('./feeds.ts');
   const { fetchOwn } = await import('./own.ts');
   const { fetchComments } = await import('./comments.ts');
   const { buildPages } = await import('../build/pages.ts');
   const { setPublication } = await import('../build/render.ts');
   const { loadStandard, loadWorks } = await import('../build/content.ts');
+  const feeds = new Feeds(loadStandard().follow);
   let own: import('./own.ts').Own | null = null; // the last good read: a PDS hiccup keeps the posts
   const refresh = async () => {
     try { own = await fetchOwn(); } catch (e) { console.warn('own posts:', (e as Error).message); }
-    const team = await fetchFollowed(loadStandard().follow);
-    const posts = [...(own?.posts ?? []), ...team].sort((a, b) => b.date.localeCompare(a.date));
+    const others = await feeds.refresh(new Set(own?.posts.map((p) => p.atUri ?? '')));
+    const posts = [...(own?.posts ?? []), ...others].sort((a, b) => b.date.localeCompare(a.date));
     const comments: import('../shared/types.ts').Comments = {};
     for (const p of posts) {
       if (!p.bsky) continue;

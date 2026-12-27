@@ -141,10 +141,17 @@ export function workMarkdown(w: Work, target: Target = 'md'): string {
   ].filter(Boolean).join('\n\n');
 }
 
+/** One line of another site's text (a title, a name, a tag) inside Markdown: every mark
+ *  that could start Markdown or HTML as a character reference, so it stays text. */
+const inert = (s: string) => s.replace(/[^\p{L}\p{N}\p{M}\s、。「」・ー]/gu, (c) => `&#${c.codePointAt(0)};`);
+
+/** The post is a copy of a page on another site. */
+const elsewhere = (p: Post) => (p.external && !p.external.startsWith(`${ORIGIN}/`) ? p.external : '');
+
 /** Text from another site is plain text: never let it become HTML or Markdown markup. */
 const plain = (s: string, target: Target) =>
   target === 'html'
-    ? s.split(/\n{2,}/).map((para) => `<p>${esc(para).replace(/\n/g, '<br>')}</p>`).join('\n\n')
+    ? s.replace(/\r\n?/g, '\n').split(/\n{2,}/).map((para) => `<p>${esc(para).replace(/\n/g, '<br>')}</p>`).join('\n\n')
     : s;
 
 function commentsMd(cs: Comment[], depth = 0): string {
@@ -174,22 +181,24 @@ export function commentSection(c: Comments[string] | undefined, target: Target):
 }
 
 export function postMarkdown(p: Post, target: Target = 'md', comments?: Comments[string]): string {
-  const by = p.author.did === AUTHOR.did ? '' : `・${p.author.name}`;
-  const ext = p.external ? `\n\n元の記事：<${p.external}>` : '';
+  const text = (s: string) => (p.external && target === 'html' ? inert(s) : s);
+  const by = p.author.did === AUTHOR.did ? '' : `・${text(p.author.name)}`;
+  // in a Markdown link target, parentheses would end it
+  const url = elsewhere(p).replace(/[()<>]/g, (c) => `%${c.charCodeAt(0).toString(16).toUpperCase()}`);
+  const original = url && `\n\n[元記事](${url})`;
   // another site's Markdown: sanitized HTML (one block); its plain text: escaped
   const body = !p.external ? p.body
     : !p.markdown ? plain(p.body, target)
     : target === 'html' ? externalMarkdownHtml(p.body, p.external, p.markdown === 'breaks')
     : p.body.replace(/\]\(\/blob\//g, `](${ORIGIN}/blob/`); // the .md version: absolute image URLs
-  const title = p.external && target === 'html' ? esc(p.title) : p.title;
   const cs = commentSection(comments ?? (p.bsky ? { url: `https://bsky.app/profile/${p.bsky.uri.split('/')[2]}/post/${p.bsky.uri.split('/').pop()}`, count: 0, comments: [] } : undefined), target);
-  return `# ${title}\n\n${p.date}${by}${p.tags.length ? `・${p.tags.map((t) => `#${target === 'html' ? esc(t) : t}`).join(' ')}` : ''}\n\n${body}${ext}${cs && `\n\n${cs}`}`;
+  return `# ${text(p.title)}\n\n${p.date}${by}${p.tags.length ? `・${p.tags.map((t) => `#${p.external ? text(t) : target === 'html' ? esc(t) : t}`).join(' ')}` : ''}${original}\n\n${body}${cs && `\n\n${cs}`}`;
 }
 
-export interface HeadMeta { path: string; title: string; description: string; type?: 'website' | 'article'; atUri?: string; published?: string }
+export interface HeadMeta { path: string; title: string; description: string; type?: 'website' | 'article'; atUri?: string; published?: string; canonical?: string }
 
 export function head(m: HeadMeta): string {
-  const url = ORIGIN + (m.path === '/' ? '' : m.path);
+  const url = esc(m.canonical ?? ORIGIN + (m.path === '/' ? '' : m.path));
   const title = m.path === '/' ? SITE : `${m.title} | ${SITE}`;
   return [
     `<title>${esc(title)}</title>`,

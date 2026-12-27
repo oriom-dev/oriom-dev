@@ -24,7 +24,7 @@ export interface Work {
 
 export interface Post {
   slug: string;
-  path: string; // site path, e.g. /blog/foo or /team/jisaku.dev/3abc
+  path: string; // site path, e.g. /blog/foo or /blog/jisaku.dev/3abc (the other site's host)
   title: string;
   date: string;
   updated?: string;
@@ -32,7 +32,7 @@ export interface Post {
   tags: string[];
   body: string; // markdown
   author: { name: string; handle?: string; did?: string };
-  external?: string; // canonical URL when the post lives on another site
+  external?: string; // the page's canonical URL, for a document that is not own.ts's (its text is not trusted)
   /** external only: the body is Markdown (shown sanitized), GFM or with every newline a break */
   markdown?: 'gfm' | 'breaks';
   /** external only: the author's blobs its images use, served at /blob/<did>/<cid> */

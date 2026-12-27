@@ -26,7 +26,7 @@ export function buildPages(works: Work[], posts: Post[], comments: Comments = {}
       { kind: 'work', path: `/works/${w.slug}`, title: w.title, date: w.date, summary: w.summary, tags: w.tech, ...(w.art ? { art: artAttr(w.art) } : {}), ...(w.stat ? { stat: w.stat } : {}) }));
   }
   for (const p of posts) {
-    add(page({ path: p.path, title: p.title, description: p.description, type: 'article', atUri: p.atUri, published: p.date }, postMarkdown(p, 'md', comments[p.path]), postMarkdown(p, 'html', comments[p.path]),
+    add(page({ path: p.path, title: p.title, description: p.description, type: 'article', atUri: p.atUri, published: p.date, ...(p.external ? { canonical: p.external } : {}) }, postMarkdown(p, 'md', comments[p.path]), postMarkdown(p, 'html', comments[p.path]),
       { kind: 'post', path: p.path, title: p.title, date: p.date, summary: p.description, ...(p.author.did !== AUTHOR.did ? { by: p.author.name } : {}) }));
   }
   for (const b of ctx.badges) {

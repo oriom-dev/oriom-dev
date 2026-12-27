@@ -13,7 +13,7 @@ oriom.dev の作業メモ。README はプロフィール用なので、進捗は
 - [x] 線画（輪郭に当てはめたベジェ曲線と角丸図形、全 13 点で 7.8KB）
 - [x] サーバー：HTTP/0.9（caddy-l4）〜HTTP/3、CoAP、Gopher、Gemini、ライブ統計、訪問カウンター
 - [x] Service Worker / PWA（オフラインでも同じ合成）
-- [x] standard.site（Team JISAKU など仲間の記事の取り込みと所有証明の検証）
+- [x] standard.site（公開先を問わず、oriom.dev が書いた記事と contributors に oriom.dev が入った記事。`src/server/feeds.ts`）
 - [x] 管理画面（Bluesky の OAuth でサインインし、出版物・記事・告知を PDS に書く。書く前に送る要求をそのまま確認）。記事の正本は PDS で、サーバーが読んで記事ページを作る
 - [x] Bluesky の返信をコメント欄に
 - [x] Open Badges（表示のみ。トップの #badges）

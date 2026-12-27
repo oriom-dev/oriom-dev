@@ -1,14 +1,10 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { postMarkdown, mdToHtml } from '../src/build/render.ts';
-import { documentBody, fetchFollowed, wellKnownUrl } from '../src/server/feeds.ts';
+import { buildPages } from '../src/build/pages.ts';
+import { documentBody, documentUrl, Feeds, isOurs, publicUrl, toPost } from '../src/server/feeds.ts';
 import { AUTHOR_DID } from '../src/shared/standard.ts';
 import { youtubeEmbed } from '../src/build/safe.ts';
-
-test('well-known URL for root and sub-path publications', () => {
-  assert.equal(wellKnownUrl('https://oriom.dev'), 'https://oriom.dev/.well-known/site.standard.publication');
-  assert.equal(wellKnownUrl('https://mochott.site/jisaku.dev/'), 'https://mochott.site/.well-known/site.standard.publication/jisaku.dev');
-});
 
 test('text from other sites cannot inject markup', () => {
   const html = mdToHtml(postMarkdown({
@@ -58,14 +54,18 @@ test('both Markdown formats and plain text are read from the document', () => {
   const images = [{ alt: 'a', image: { $type: 'blob', ref: { $link: CIDS }, mimeType: 'image/png', size: 1 } }];
   const old = documentBody({ content: { $type: 'dev.jisaku.content.markdown', text: `![a](blob:${CIDS} "cap")`, images }, textContent: 'x' }, DID);
   assert.deepEqual(old, { body: `![a](/blob/${DID}/${CIDS} "cap")`, markdown: 'breaks', cids: [CIDS] });
-  const mp = documentBody({ content: { $type: 'at.markpub.markdown', flavor: 'gfm', text: { $type: 'at.markpub.text', markdown: `![a](https://jisaku.dev/blog/img/${DID}/${CIDS})\n\n![b](https://cdn.bsky.app/img/feed_fullsize/plain/${DID}/${CIDS}@jpeg)\n\n![c](https://elsewhere.example/x.png)` }, images } }, DID);
+  const mp = documentBody({ content: { $type: 'at.markpub.markdown', flavor: 'gfm', text: { $type: 'at.markpub.text', markdown: `![a](https://jisaku.dev/blog/img/${DID}/${CIDS})\n\n![b](https://cdn.bsky.app/img/feed_fullsize/plain/${DID}/${CIDS}@jpeg)\n\n![c](https://elsewhere.example/x.png)` }, images } }, DID)!;
   assert.equal(mp.markdown, 'gfm');
   assert.equal(mp.body, `![a](/blob/${DID}/${CIDS})\n\n![b](/blob/${DID}/${CIDS})\n\n![c](https://elsewhere.example/x.png)`);
   assert.deepEqual(mp.cids, [CIDS]);
   // an http(s) URL whose CID is not among the document's images stays as written
   const other = 'bafkreiaimjzcsxfdb4amnwklpazixnlzl5fykrc2gro3lu3yh23bk4zy34';
-  assert.match(documentBody({ content: { $type: 'at.markpub.markdown', text: { markdown: `![x](https://a.example/${other})` }, images } }, DID).body, /https:\/\/a\.example/);
-  assert.deepEqual(documentBody({ content: { $type: 'other.format', text: '# x' }, textContent: 'plain' }, DID), { body: 'plain', cids: [] });
+  assert.match(documentBody({ content: { $type: 'at.markpub.markdown', text: { markdown: `![x](https://a.example/${other})` }, images } }, DID)!.body, /https:\/\/a\.example/);
+  assert.equal(documentBody({ content: { $type: 'dev.oriom.markdown', text: '# x' } }, DID)!.markdown, 'gfm');
+  // plain text only when it is all there is; a format we cannot draw is not shown
+  assert.deepEqual(documentBody({ textContent: 'plain' }, DID), { body: 'plain', cids: [] });
+  assert.equal(documentBody({ content: { $type: 'other.format', text: '# x' }, textContent: 'plain' }, DID), null);
+  assert.equal(documentBody({ description: 'only a summary', textContent: ' ' }, DID), null);
 });
 
 test('blob images are served from this site; a lone image is a figure with its caption', () => {
@@ -118,36 +118,114 @@ test('plain text from other sites stays plain when the document has no Markdown'
   assert.doesNotMatch(html, /<h2>not/);
 });
 
-test("a followed site's posts include those this site's author wrote for it on their own account", async (t) => {
-  const team = `at://${DID}/site.standard.publication/p1`;
-  const unproven = `at://${DID}/site.standard.publication/p2`;
-  const rec = (did: string, rkey: string, value: Record<string, unknown>) => ({ uri: `at://${did}/site.standard.document/${rkey}`, value: { title: rkey, publishedAt: '2026-12-24T15:23:00.000Z', path: `/blog/${rkey}`, ...value } });
+const OTHER = 'did:plc:aaaaaaaaaaaaaaaaaaaaaaaa';
+const MD = { $type: 'at.markpub.markdown', text: { markdown: '# x' } };
+const value = (over: Record<string, unknown> = {}) => ({ title: 'T', publishedAt: '2026-12-24T15:23:00.000Z', path: '/p', site: 'https://a.example', content: MD, ...over });
+const uri = (did: string, rkey: string) => `at://${did}/site.standard.document/${rkey}`;
+const me = { contributors: [{ did: 'did:plc:someoneelse' }, { did: AUTHOR_DID, role: 'editor' }] };
+
+test('the rule: by the author or naming them, on any site, in a format we can draw', () => {
+  assert.ok(isOurs(AUTHOR_DID, {}));
+  assert.ok(isOurs(OTHER, me));
+  for (const v of [{}, { contributors: [{ did: OTHER }] }, { contributors: AUTHOR_DID }, { contributors: [null] }]) assert.ok(!isOurs(OTHER, v));
+  const repo = { did: OTHER, pds: 'https://pds.example', author: { name: 'O', did: OTHER } };
+  const post = (over: Record<string, unknown>, site = 'https://a.example/') => toPost({ uri: uri(OTHER, 'r1'), value: value({ ...me, ...over }) }, site, repo);
+  assert.deepEqual([post({})!.path, post({})!.external], ['/blog/a.example/r1', 'https://a.example/p']);
+  assert.equal(post({ content: undefined, textContent: 'plain' })!.markdown, undefined);
+  assert.equal(post({ contributors: [] }), null);
+  assert.equal(post({ content: { $type: 'x.y' }, textContent: 'plain' }), null);
+  assert.equal(post({ publishedAt: '"><b>x' }), null);
+  assert.equal(post({}, 'javascript:alert(1)'), null);
+  assert.equal(post({ bskyPostRef: { uri: 'at://x) [a](javascript:b)/c/d' } })!.bsky, undefined);
+  // for this site, but in another account: the page here is the original
+  assert.equal(post({}, 'https://oriom.dev')!.external, 'https://oriom.dev/blog/oriom.dev/r1');
+});
+
+test('the address on the other site, and which servers may be asked', () => {
+  assert.equal(documentUrl('https://a.example/x/', 'p/q')!.href, 'https://a.example/x/p/q');
+  assert.equal(documentUrl('https://a.example', undefined)!.href, 'https://a.example/');
+  assert.equal(documentUrl('https://u:p@a.example', '/p'), null);
+  assert.equal(documentUrl('nonsense', '/p'), null);
+  assert.equal(publicUrl('https://pds.example').hostname, 'pds.example');
+  for (const u of ['http://pds.example', 'https://127.0.0.1', 'https://[::1]', 'https://localhost', 'https://a.svc.cluster.local', 'https://pds.example:8443', 'https://u@pds.example']) assert.throws(() => publicUrl(u), u);
+});
+
+test('a post from another site has a canonical link and a visible link to the original', () => {
+  const p = toPost({ uri: uri(OTHER, 'r1'), value: value({ ...me, path: '/a(b)&c' }) }, 'https://a.example', { did: OTHER, pds: '', author: { name: '名前', did: OTHER } })!;
+  const pg = buildPages([], [p])[p.path]!;
+  assert.match(pg.head, /<link rel="canonical" href="https:\/\/a\.example\/a\(b\)&amp;c">/);
+  assert.match(pg.head, /<meta property="og:url" content="https:\/\/a\.example\/a\(b\)&amp;c">/);
+  assert.match(pg.body, /<p><a href="https:\/\/a\.example\/a%28b%29&amp;c" target="_blank" rel="noopener">元記事<\/a><\/p>/);
+  assert.match(pg.md, /^\[元記事\]\(https:\/\/a\.example\/a%28b%29&c\)$/m);
+  // for this site itself: canonical here, and no link to elsewhere
+  const home = toPost({ uri: uri(OTHER, 'r1'), value: value(me) }, 'https://oriom.dev', { did: OTHER, pds: '', author: { name: 'O', did: OTHER } })!;
+  const hp = buildPages([], [home])[home.path]!;
+  assert.match(hp.head, /rel="canonical" href="https:\/\/oriom\.dev\/blog\/oriom\.dev\/r1"/);
+  assert.doesNotMatch(hp.body, /元記事/);
+});
+
+test('titles, names and tags from other accounts stay text', () => {
+  const x = '[x](javascript:alert(1)) <img src=x onerror=alert(1)>\n\n# *b*';
+  const p = toPost({ uri: uri(OTHER, 'r1'), value: value({ ...me, title: x, tags: [x], content: undefined, textContent: `a\r\r${x}\r\n\r\n[y](javascript:alert(1))` }) }, 'https://a.example', { did: OTHER, pds: '', author: { name: x, did: OTHER } })!;
+  const pages = buildPages([], [p]);
+  for (const html of [pages[p.path]!.body, pages['/']!.body]) assert.doesNotMatch(html, /href="javascript|<img src=x|<em>b/);
+  assert.match(pages[p.path]!.body, /<h1>\[x\]\(javascript:alert\(1\)\) &lt;img src=x onerror=alert\(1\)&gt; # \*b\*<\/h1>/);
+});
+
+test('documents are gathered from the author, the followed accounts and the index', async (t) => {
+  const pub = `at://${DID}/site.standard.publication/p1`;
+  const rec = (did: string, rkey: string, over: Record<string, unknown> = {}) => ({ uri: uri(did, rkey), value: value({ title: rkey, path: `/${rkey}`, ...over }) });
   const image = { content: { $type: 'at.markpub.markdown', text: { markdown: `![a](https://team.example/${CIDS})` }, images: [{ image: { ref: { $link: CIDS } } }] } };
-  let authorDown = false;
+  const others: Record<string, unknown> = {
+    named: value({ ...me, title: 'named' }),
+    liar: value({ title: 'liar' }), // the index says so, the record does not
+    same: value({ ...me, title: 'same', site: pub }), // the address of the team's own post
+  };
+  const down = new Set<string>();
   t.mock.method(console, 'warn', () => {});
   t.mock.method(globalThis, 'fetch', async (input: string) => {
-    const u = new URL(input);
-    const repo = u.searchParams.get('repo'), collection = u.searchParams.get('collection');
+    const u = new URL(input), q = (k: string) => u.searchParams.get(k);
+    if (down.has(u.host)) return new Response('', { status: 502 });
     if (u.pathname.endsWith('resolveHandle')) return Response.json({ did: DID });
-    if (u.host === 'plc.directory') return Response.json({ service: [{ id: '#atproto_pds', serviceEndpoint: `https://${u.pathname.endsWith(AUTHOR_DID) ? 'mine' : 'team'}.pds.example` }] });
-    if (u.href === 'https://team.example/.well-known/site.standard.publication') return new Response(team);
-    if (u.host === 'mine.pds.example' && authorDown) return new Response('', { status: 502 });
-    if (repo === DID && collection === 'site.standard.publication') return Response.json({ records: [{ uri: team, value: { url: 'https://team.example' } }, { uri: unproven, value: { url: 'https://unproven.example' } }] });
-    if (repo === DID) return Response.json({ records: [rec(DID, 'by-team', { site: team })] });
-    if (repo === AUTHOR_DID && collection === 'site.standard.document') return Response.json({ records: [
-      rec(AUTHOR_DID, 'by-me', { site: team, ...image }),
+    if (u.pathname.endsWith('getProfile')) return Response.json({ handle: 'other.example', displayName: 'Other' });
+    if (u.host === 'plc.directory') return Response.json({ service: [{ id: '#atproto_pds', serviceEndpoint: `https://${({ [AUTHOR_DID]: 'mine', [`${DID}`]: 'team' } as Record<string, string>)[u.pathname.slice(1)] ?? 'other'}.pds.example` }] });
+    if (u.host === 'constellation.microcosm.blue') {
+      assert.equal(q('subject'), AUTHOR_DID);
+      assert.equal(q('source'), 'site.standard.document:contributors[].did');
+      return Response.json({ records: ['named', 'liar', 'same', 'deleted'].map((rkey) => ({ did: OTHER, collection: 'site.standard.document', rkey })), cursor: null });
+    }
+    if (u.pathname.endsWith('getRecord')) {
+      if (q('collection') === 'site.standard.publication') return q('rkey') === 'p1' ? Response.json({ value: { url: 'https://team.example' } }) : Response.json({ value: { url: 'https://oriom.dev' } });
+      const v = others[q('rkey')!];
+      return v ? Response.json({ value: v }) : Response.json({ error: 'RecordNotFound' }, { status: 400 });
+    }
+    if (q('repo') === DID) return Response.json({ records: [rec(DID, 'same', { site: pub, ...me }), rec(DID, 'not-ours', { site: pub })] });
+    if (q('repo') === AUTHOR_DID) return Response.json({ records: [
+      rec(AUTHOR_DID, 'by-me', { site: pub, ...image }),
+      rec(AUTHOR_DID, 'loose', { site: 'https://loose.example' }), // no publication record
       rec(AUTHOR_DID, 'own-site', { site: `at://${AUTHOR_DID}/site.standard.publication/x` }), // own.ts's
-      rec(AUTHOR_DID, 'not-proven', { site: unproven }),
+      rec(AUTHOR_DID, 'unknown', { site: pub, content: { $type: 'x.y' } }),
     ] });
     return new Response('', { status: 404 });
   });
-  const posts = await fetchFollowed([{ handle: 'team.example', name: 'Team' }]);
-  assert.deepEqual(posts.map((p) => [p.path, p.author.did, p.external]), [
-    ['/blog/team.example/by-me', AUTHOR_DID, 'https://team.example/blog/by-me'],
-    ['/blog/team.example/by-team', DID, 'https://team.example/blog/by-team'],
-  ]);
+  const feeds = new Feeds([{ handle: 'team.example', name: 'Team' }]);
+  const list = async () => (await feeds.refresh()).map((p) => [p.path, p.author.name]).sort();
+  const all = [
+    ['/blog/a.example/named', 'Other'],
+    ['/blog/loose.example/loose', 'oriom'],
+    ['/blog/team.example/by-me', 'oriom'],
+    ['/blog/team.example/same', 'Team'], // not the other account's
+  ];
+  const first = await feeds.refresh();
+  assert.deepEqual(first.map((p) => [p.path, p.author.name]).sort(), all);
   // the images come from the account that holds the document
-  assert.deepEqual(posts[0]!.blobs, { did: AUTHOR_DID, pds: 'https://mine.pds.example', cids: [CIDS] });
-  authorDown = true; // one account's failure keeps the other's posts
-  assert.deepEqual((await fetchFollowed([{ handle: 'team.example', name: 'Team' }])).map((p) => p.slug), ['team.example/by-team']);
+  assert.deepEqual(first.find((p) => p.path.endsWith('by-me'))!.blobs, { did: AUTHOR_DID, pds: 'https://mine.pds.example', cids: [CIDS] });
+  // whatever cannot be read keeps its last good state
+  for (const h of ['constellation.microcosm.blue', 'other.pds.example', 'team.pds.example', 'mine.pds.example', 'plc.directory']) {
+    down.add(h);
+    assert.deepEqual(await list(), all, h);
+    down.delete(h);
+  }
+  delete others.named; // deleted: gone at the next read
+  assert.deepEqual(await list(), all.slice(1));
 });

@@ -64,8 +64,9 @@ export function loadBadges(): Badge[] {
   return order.map(({ slug }) => ({ ...JSON.parse(readFileSync(path.join(dir, `${slug}.json`), 'utf8')), art: loadArt(`badge-${slug}`) }));
 }
 
-/** Other standard.site publications whose posts are shown here. The site's own posts
- *  live on its PDS (written from the admin page) and are read at run time. */
+/** Accounts whose standard.site documents are read directly, not only through the index of
+ *  contributors (src/server/feeds.ts); the same rule decides which are shown. The site's own
+ *  posts live on its PDS (written from the admin page) and are read at run time. */
 export interface StandardConfig {
   follow: { handle: string; name: string }[];
 }
